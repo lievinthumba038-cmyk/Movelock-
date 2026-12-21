@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="fr"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#080B12"><title>MOVELOCK</title>
+<link rel="manifest" href="manifest.json"><link rel="icon" href="icon.svg">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080B12;color:#fff;font:16px/1.5 system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:20px 16px 100px}
+h1{letter-spacing:.15em;margin:8px 0}h2{font-size:1.2rem}
+.card{background:#111827;border:1px solid #1f2a40;border-radius:16px;padding:16px;margin:12px 0}
+.muted{color:#8B95A7;font-size:.9rem}
+input,button{width:100%;min-height:48px;border-radius:12px;font:inherit;margin-top:10px;padding:0 14px}
+input{background:#080B12;color:#fff;border:1px solid #2b3752}
+button{background:#2563EB;color:#fff;border:0;font-weight:600}
+button.alt{background:transparent;border:1px solid #2563EB}button:disabled{opacity:.5}
+.badge{display:inline-block;padding:2px 10px;border-radius:99px;font-size:.75rem;background:#2563EB}
+.demo{background:#8B95A7;color:#080B12}
+#msg{min-height:24px;color:#fca5a5}
+iframe{width:100%;height:280px;border:0;border-radius:12px}
+a{color:#60a5fa}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:4px;background:#111827;padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
+nav button{margin:0;font-size:.8rem;padding:0;background:transparent}nav button.on{background:#2563EB}
+[hidden]{display:none!important}
+</style></head><body>
+<main>
+<p id="msg" role="alert"></p>
+
+<section id="home">
+  <img src="icon.svg" width="96" height="96" alt="">
+  <h1>MOVELOCK</h1><p>Your Phone. Your Security. Your Control.</p>
+  <div class="card muted">Version de démonstration : le compte et les données restent dans ce navigateur. La position GPS, elle, est réelle. Aucun suivi caché ni à distance.</div>
+  <button data-go="auth">Commencer</button>
+</section>
+
+<section id="auth" hidden>
+  <h2>Compte de démonstration <span class="badge demo">DÉMO</span></h2>
+  <p class="muted">N’utilisez pas un vrai mot de passe.</p>
+  <form id="authForm">
+    <input id="email" type="email" placeholder="Email" required>
+    <input id="pass" type="password" placeholder="Mot de passe (6 caractères min.)" minlength="6" required>
+    <button value="login">Se connecter</button>
+    <button value="signup" class="alt">S’inscrire</button>
+  </form>
+</section>
+
+<section id="dash" hidden>
+  <h2>Tableau de bord</h2><p class="muted" id="who"></p>
+  <div class="card" id="stats"></div>
+  <button id="locate">📍 Localiser mon téléphone</button>
+  <p class="muted">Localise uniquement le téléphone sur lequel cette page est ouverte.</p>
+  <div class="card" id="result">Aucune position enregistrée.</div>
+  <iframe id="map" title="Carte OpenStreetMap" hidden></iframe>
+</section>
+
+<section id="devices" hidden>
+  <h2>Mes appareils</h2>
+  <form id="devForm"><input id="devName" placeholder="Nom (ex. Mon Tecno)" maxlength="40" required><button>Enregistrer</button></form>
+  <p class="muted">Seul « cet appareil » peut être localisé. Les autres sont des fiches de démonstration : la localisation à distance exige un serveur.</p>
+  <div id="devList"></div>
+</section>
+
+<section id="history" hidden>
+  <h2>Historique local</h2><div id="histList"></div>
+</section>
+
+<section id="settings" hidden>
+  <h2>Paramètres</h2>
+  <div class="card"><label><input type="checkbox" id="precise" style="width:auto;min-height:0"> GPS haute précision (consomme plus)</label></div>
+  <button id="install" class="alt" hidden>Installer l’application</button>
+  <button id="clear" class="alt">Effacer l’historique</button>
+  <button id="wipe" class="alt">Supprimer le compte de démonstration</button>
+  <button id="logout">Déconnexion</button>
+  <p class="muted">Un téléphone éteint ne peut pas être localisé. Cette application web ne localise rien lorsqu’elle est fermée.</p>
+</section>
+</main>
+<nav hidden>
+  <button data-go="dash">Accueil</button><button data-go="devices">Appareils</button>
+  <button data-go="history">Historique</button><button data-go="settings">Réglages</button>
+</nav>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { say('Stockage local indisponible ou plein.'); return false; } };
+const say = t => { $('msg').textContent = t; if (t) scrollTo(0, 0); };
+
+let user = read('ml_session', null);
+let data;
+const blank = () => ({ devices: [], history: [], precise: true });
+const load = () => { data = read('ml_data_' + user, blank()); };
+const save = () => write('ml_data_' + user, data);
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+function button(text, fn) { const b = el('button', text, 'alt'); b.onclick = fn; return b; }
+
+function show(page) {
+  if (!user && !['home', 'auth'].includes(page)) page = 'auth';
+  say('');
+  document.querySelectorAll('section').forEach(s => s.hidden = s.id !== page);
+  document.querySelector('nav').hidden = !user;
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.go === page));
+  if (user) render();
+}
+
+const when = t => new Date(t).toLocaleString('fr-FR');
+function details(p) {
+  const d = el('div');
+  const a = el('a', 'Ouvrir dans OpenStreetMap');
+  a.href = `https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lon}#map=17/${p.lat}/${p.lon}`;
+  a.target = '_blank'; a.rel = 'noopener';
+  d.append(el('span', 'GPS RÉEL', 'badge'), el('div', `${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}`),
+    el('div', `Précision : ± ${Math.round(p.acc)} m`, 'muted'), el('div', when(p.time), 'muted'),
+    el('div', 'Appareil : ' + p.device, 'muted'), a);
+  return d;
+}
+
+function showMap(p) {
+  const m = $('map');
+  m.hidden = !p || !navigator.onLine;
+  if (m.hidden) return;
+  const d = 0.004;
+  const src = `https://www.openstreetmap.org/export/embed.html?bbox=${p.lon - d},${p.lat - d},${p.lon + d},${p.lat + d}&layer=mapnik&marker=${p.lat},${p.lon}`;
+  if (m.getAttribute('src') !== src) m.src = src;
+}
+
+function render() {
+  $('who').textContent = user;
+  $('stats').textContent = `${data.devices.length} appareil(s) · ${data.history.length} position(s)`;
+  $('precise').checked = data.precise;
+  const last = data.history[0];
+  $('result').replaceChildren(...(last ? [el('b', 'Dernière position connue'), details(last)] : [el('span', 'Aucune position enregistrée.')]));
+  showMap(last);
+
+  $('devList').replaceChildren(...data.devices.map(dv => {
+    const c = el('div', '', 'card');
+    c.append(el('b', dv.name + ' '), el('span', dv.current ? 'CET APPAREIL' : 'DÉMO', dv.current ? 'badge' : 'badge demo'));
+    if (!dv.current) c.append(button('C’est ce téléphone', () => { data.devices.forEach(x => x.current = x.id === dv.id); save(); render(); }));
+    c.append(button('Renommer', () => {
+      const n = (prompt('Nouveau nom', dv.name) || '').trim().slice(0, 40);
+      if (n) { dv.name = n; save(); render(); }
+    }), button('Supprimer', () => {
+      if (confirm('Supprimer ' + dv.name + ' ?')) { data.devices = data.devices.filter(x => x.id !== dv.id); save(); render(); }
+    }));
+    return c;
+  }));
+
+  $('histList').replaceChildren(...(data.history.length ? data.history.map(p => { const c = el('div', '', 'card'); c.append(details(p)); return c; }) : [el('p', 'Historique vide.', 'muted')]));
+}
+
+async function hash(text) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+$('authForm').onsubmit = async e => {
+  e.preventDefault();
+  if (!window.crypto?.subtle) return say('Ouvrez l’application en HTTPS.');
+  const mail = $('email').value.trim().toLowerCase();
+  const h = await hash(mail + ':' + $('pass').value);
+  const users = read('ml_users', {});
+  if (e.submitter?.value === 'signup') {
+    if (users[mail]) return say('Ce compte existe déjà.');
+    users[mail] = h;
+    if (!write('ml_users', users)) return;
+  } else if (users[mail] !== h) return say('Email ou mot de passe incorrect.');
+  user = mail; write('ml_session', user); load(); e.target.reset(); show('dash');
+};
+
+$('devForm').onsubmit = e => {
+  e.preventDefault();
+  const name = $('devName').value.trim();
+  if (!name) return;
+  data.devices.push({ id: Date.now(), name, current: !data.devices.some(x => x.current) });
+  save(); e.target.reset(); render();
+};
+
+$('locate').onclick = () => {
+  say('');
+  if (!isSecureContext || !navigator.geolocation) return say('GPS indisponible : ouvrez l’application en HTTPS avec un navigateur récent.');
+  const btn = $('locate'), owner = user;
+  btn.disabled = true; btn.textContent = 'Recherche GPS…';
+  const end = () => { btn.disabled = false; btn.textContent = '📍 Localiser mon téléphone'; };
+  navigator.geolocation.getCurrentPosition(pos => {
+    end();
+    if (user !== owner) return;
+    const c = pos.coords;
+    data.history.unshift({ lat: c.latitude, lon: c.longitude, acc: c.accuracy, time: pos.timestamp,
+      device: data.devices.find(x => x.current)?.name || 'Ce navigateur' });
+    data.history = data.history.slice(0, 100);
+    save(); render();
+    if (!navigator.onLine) say('Hors connexion : position obtenue, carte indisponible.');
+  }, err => {
+    end();
+    say({ 1: 'Permission refusée. Autorisez la position dans les réglages du site (icône près de l’adresse).',
+      2: 'Position indisponible. Activez la localisation du téléphone.',
+      3: 'Délai dépassé. Rapprochez-vous d’une fenêtre et réessayez.' }[err.code] || 'Erreur GPS.');
+  }, { enableHighAccuracy: data.precise, timeout: 20000, maximumAge: 0 });
+};
+
+$('precise').onchange = e => { data.precise = e.target.checked; save(); };
+$('clear').onclick = () => { if (confirm('Effacer tout l’historique ?')) { data.history = []; save(); render(); say('Historique effacé.'); } };
+$('logout').onclick = () => { user = null; write('ml_session', null); $('map').removeAttribute('src'); show('home'); };
+$('wipe').onclick = () => {
+  if (!confirm('Supprimer ce compte et ses données ?')) return;
+  const users = read('ml_users', {});
+  delete users[user]; write('ml_users', users);
+  localStorage.removeItem('ml_data_' + user);
+  $('logout').onclick();
+};
+
+let prompter;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); prompter = e; $('install').hidden = false; });
+$('install').onclick = async () => { await prompter?.prompt(); prompter = null; $('install').hidden = true; };
+
+document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => show(b.dataset.go));
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (user) load();
+show(user ? 'dash' : 'home');
+</script>
+</body></html>
