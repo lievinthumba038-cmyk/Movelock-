@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="fr"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#080B12"><title>MOVELOCK</title>
+<link rel="manifest" href="manifest.json"><link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080B12;color:#fff;font:16px/1.5 system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:20px 16px 100px}
+h1{letter-spacing:.15em;margin:8px 0}h2{font-size:1.2rem}
+.card{background:#111827;border:1px solid #1f2a40;border-radius:16px;padding:16px;margin:12px 0}
+.muted{color:#8B95A7;font-size:.9rem}
+input,button{width:100%;min-height:48px;border-radius:12px;font:inherit;margin-top:10px;padding:0 14px}
+input{background:#080B12;color:#fff;border:1px solid #2b3752}
+button{background:#2563EB;color:#fff;border:0;font-weight:600}
+button.alt{background:transparent;border:1px solid #2563EB}button:disabled{opacity:.5}
+.badge{display:inline-block;padding:2px 10px;border-radius:99px;font-size:.75rem;background:#2563EB}
+.demo{background:#8B95A7;color:#080B12}
+#msg{min-height:24px;color:#fca5a5}
+#map{height:300px;border-radius:12px;z-index:0}
+#share{background:#14532d;padding:10px;text-align:center;position:sticky;top:0;z-index:999}
+a{color:#60a5fa}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:4px;background:#111827;padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
+nav button{margin:0;font-size:.8rem;padding:0;background:transparent}nav button.on{background:#2563EB}
+[hidden]{display:none!important}
+</style></head><body>
+<div id="share" hidden>🟢 Partage de position ACTIF <span id="sent"></span><button id="stop">Arrêter le partage</button></div>
+<main>
+<p id="msg" role="alert"></p>
+<section id="auth" hidden>
+  <img src="icon.svg" width="96" height="96" alt=""><h1>MOVELOCK</h1><p>Your Phone. Your Security. Your Control.</p>
+  <form id="authForm">
+    <input id="email" type="email" placeholder="Email" autocomplete="email" required>
+    <input id="pass" type="password" placeholder="Mot de passe (8 caractères min.)" minlength="8" required>
+    <button value="login">Se connecter</button><button value="signup" class="alt">S’inscrire</button>
+  </form>
+</section>
+<section id="dash" hidden>
+  <h2>Mes téléphones</h2><div id="map"></div>
+  <p class="muted">Positions réelles enregistrées dans Supabase.</p><div id="list"></div>
+</section>
+<section id="devices" hidden>
+  <h2>Ce téléphone</h2>
+  <form id="devForm"><input id="devName" placeholder="Nom de ce téléphone" maxlength="40" required><button>Enregistrer ce téléphone</button></form>
+  <button id="start">📍 Activer le partage de position</button>
+  <p class="muted">Gardez MOVELOCK ouvert à l’écran : le navigateur ne garantit aucun envoi en arrière-plan, écran éteint ou application fermée.</p>
+  <h2>Gérer</h2><div id="manage"></div>
+</section>
+<section id="history" hidden><h2>Historique</h2><select id="pick"></select><div id="hist"></div></section>
+<section id="settings" hidden><h2>Paramètres</h2><p id="who" class="muted"></p><button id="logout">Déconnexion</button></section>
+</main>
+<nav hidden><button data-go="dash">Carte</button><button data-go="devices">Appareils</button><button data-go="history">Historique</button><button data-go="settings">Réglages</button></nav>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const say = t => { $('msg').textContent = t || ''; if (t) scrollTo(0, 0); };
+const el = (tag, text = '', cls = '') => Object.assign(document.createElement(tag), { textContent: text, className: cls });
+const btn = (text, fn) => Object.assign(el('button', text, 'alt'), { onclick: fn });
+const when = t => new Date(t).toLocaleString('fr-FR');
+const check = r => { if (r.error) throw r.error; return r.data; };
+const changed = r => { if (!check(r).length) throw new Error('opération refusée par les règles RLS.'); };
+const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { say(navigator.onLine ? 'Erreur : ' + e.message : 'Pas de connexion Internet.'); } };
+
+let sb, user, devices = [], map, markers, fitted, channel, poll, timer, lock, run = 0, seq = 0;
+const key = () => 'ml_dev_' + user.id;
+const mine = () => devices.find(d => d.id === localStorage.getItem(key()));
+
+function show(page) {
+  if (!user) page = 'auth';
+  say();
+  document.querySelectorAll('section').forEach(s => s.hidden = s.id !== page);
+  document.querySelector('nav').hidden = !user;
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.go === page));
+  if (page === 'dash' && map) setTimeout(() => map.invalidateSize(), 50);
+  if (page === 'history') history_();
+}
+
+const refresh = guard(async () => {
+  if (!user) return;
+  const n = ++seq;
+  const rows = check(await sb.from('devices').select('id,device_name,last_seen').eq('user_id', user.id).order('created_at'));
+  await Promise.all(rows.map(async d => {
+    d.last = check(await sb.from('locations').select('latitude,longitude,accuracy,recorded_at').eq('device_id', d.id).order('recorded_at', { ascending: false }).limit(1))[0];
+  }));
+  if (n !== seq || !user) return;
+  devices = rows; render();
+});
+
+function info(p) {
+  const d = el('div');
+  d.append(el('div', `${p.latitude.toFixed(6)}, ${p.longitude.toFixed(6)}`), el('div', `${p.accuracy == null ? 'Précision inconnue' : '± ' + Math.round(p.accuracy) + ' m'} · ${when(p.recorded_at)}`, 'muted'));
+  return d;
+}
+
+function render() {
+  markers.clearLayers();
+  const points = [];
+  $('list').replaceChildren(...devices.map(d => {
+    const c = el('div', '', 'card'), p = d.last;
+    c.append(el('b', d.device_name + ' '));
+    if (!p) { c.append(el('div', 'Aucune position reçue.', 'muted')); return c; }
+    const live = Date.now() - new Date(p.recorded_at) < 120000;
+    c.append(el('span', live ? 'EN LIGNE' : 'HORS LIGNE : dernière position connue', live ? 'badge' : 'badge demo'), info(p));
+    const at = [p.latitude, p.longitude];
+    points.push(at);
+    L.marker(at).bindPopup(el('b', d.device_name)).addTo(markers);
+    if (p.accuracy != null) L.circle(at, { radius: p.accuracy }).addTo(markers);
+    c.append(btn('Voir sur la carte', () => { map.setView(at, 16); scrollTo(0, 0); }));
+    return c;
+  }));
+  if (!devices.length) $('list').append(el('p', 'Aucun téléphone. Ouvrez « Appareils ».', 'muted'));
+  if (points.length && !fitted) { map.fitBounds(points, { maxZoom: 16 }); fitted = true; }
+  $('devForm').hidden = !!mine();
+  $('start').hidden = !mine() || !$('share').hidden;
+  $('manage').replaceChildren(...devices.map(d => {
+    const c = el('div', '', 'card');
+    c.append(el('b', d.device_name + (d === mine() ? ' (ce téléphone)' : '')),
+      btn('Renommer', guard(async () => {
+        const device_name = (prompt('Nouveau nom', d.device_name) || '').trim().slice(0, 40);
+        if (!device_name) return;
+        changed(await sb.from('devices').update({ device_name }).eq('id', d.id).select('id'));
+        await refresh();
+      })),
+      btn('Supprimer', guard(async () => {
+        if (!confirm(`Supprimer ${d.device_name} ? Selon votre base, son historique peut aussi être effacé.`)) return;
+        if (d === mine()) stop();
+        const res = await sb.from('devices').delete().eq('id', d.id).select('id');
+        if (res.error?.code === '23503') return say('Suppression refusée par la base : cet appareil a un historique, qui est conservé.');
+        changed(res); await refresh();
+      })));
+    if (!mine()) c.append(btn('C’est ce téléphone', () => { localStorage.setItem(key(), d.id); render(); }));
+    return c;
+  }));
+  const chosen = $('pick').value;
+  $('pick').replaceChildren(...devices.map(d => new Option(d.device_name, d.id)));
+  if (devices.some(d => d.id === chosen)) $('pick').value = chosen;
+}
+
+const history_ = guard(async () => {
+  const id = $('pick').value;
+  const rows = id ? check(await sb.from('locations').select('latitude,longitude,accuracy,recorded_at').eq('device_id', id).order('recorded_at', { ascending: false }).limit(50)) : [];
+  $('hist').replaceChildren(...rows.map(p => { const c = el('div', '', 'card'); c.append(info(p)); return c; }));
+  if (!rows.length) $('hist').append(el('p', 'Aucune position.', 'muted'));
+});
+
+const wake = async () => { try { lock = await navigator.wakeLock?.request('screen'); } catch {} };
+
+function send(id, token) {
+  navigator.geolocation.getCurrentPosition(async ({ coords: c, timestamp }) => {
+    if (token !== run) return;
+    try {
+      const row = { device_id: id, latitude: c.latitude, longitude: c.longitude, accuracy: c.accuracy, recorded_at: new Date(timestamp).toISOString() };
+      check(await sb.from('locations').insert(row));
+      const seen = await sb.from('devices').update({ last_seen: new Date().toISOString() }).eq('id', id).select('id');
+      if (token === run) {
+        $('sent').textContent = '· envoyé à ' + new Date().toLocaleTimeString('fr-FR');
+        say(seen.error || !seen.data.length ? 'Position envoyée, mais last_seen n’a pas pu être mis à jour.' : '');
+        refresh();
+      }
+    } catch (e) { say('Position non envoyée : ' + e.message); }
+    if (token === run) timer = setTimeout(send, 30000, id, token);
+  }, e => {
+    if (token !== run) return;
+    if (e.code === 1) { stop(); return say('Permission GPS refusée. Autorisez-la dans les réglages du site.'); }
+    say(e.code === 3 ? 'GPS trop lent, nouvel essai…' : 'Position indisponible : activez la localisation.');
+    timer = setTimeout(send, 30000, id, token);
+  }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+}
+function stop() {
+  run++; clearTimeout(timer); lock?.release(); lock = null;
+  $('share').hidden = true; $('sent').textContent = ''; $('start').hidden = !user || !mine();
+}
+
+function enter(u) {
+  if (u?.id === user?.id) return;
+  stop(); clearInterval(poll); if (channel) sb.removeChannel(channel);
+  user = u; devices = []; fitted = false; markers.clearLayers();
+  ['list', 'manage', 'hist', 'pick'].forEach(i => $(i).replaceChildren());
+  show(u ? 'dash' : 'auth');
+  if (!u) return;
+  $('who').textContent = u.email;
+  channel = sb.channel('ml').on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'locations' }, () => refresh()).subscribe();
+  poll = setInterval(refresh, 20000);
+  refresh();
+}
+
+$('authForm').onsubmit = guard(async e => {
+  e.preventDefault();
+  const cred = { email: $('email').value.trim(), password: $('pass').value };
+  if (e.submitter?.value === 'signup') {
+    const data = check(await sb.auth.signUp({ ...cred, options: { emailRedirectTo: location.origin + location.pathname } }));
+    if (!data.session) say('Vérifiez votre email pour confirmer le compte, puis connectez-vous.');
+  } else check(await sb.auth.signInWithPassword(cred));
+});
+$('devForm').onsubmit = guard(async e => {
+  e.preventDefault();
+  const device_name = $('devName').value.trim();
+  if (!device_name) return;
+  const d = check(await sb.from('devices').insert({ user_id: user.id, device_name }).select('id').single());
+  localStorage.setItem(key(), d.id); e.target.reset(); await refresh();
+});
+$('start').onclick = () => {
+  if (!navigator.geolocation) return say('GPS indisponible sur ce navigateur.');
+  if (!confirm('Partager la position de ce téléphone avec votre compte MOVELOCK, toutes les 30 secondes environ ?')) return;
+  stop(); $('share').hidden = false; $('start').hidden = true; wake(); send(mine().id, run);
+};
+$('stop').onclick = stop;
+$('logout').onclick = guard(async () => { stop(); check(await sb.auth.signOut({ scope: 'local' })); });
+$('pick').onchange = history_;
+document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => show(b.dataset.go));
+document.addEventListener('visibilitychange', () => { if (!document.hidden && user) { if (!$('share').hidden) wake(); refresh(); } });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+if (!window.supabase || !window.L) say('Connexion Internet requise pour charger MOVELOCK.');
+else if (SUPABASE_KEY.startsWith('COLLEZ') || SUPABASE_KEY.startsWith('sb_secret')) say('Mettez votre clé PUBLIQUE dans config.js.');
+else {
+  sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  map = L.map('map').setView([-4.325, 15.322], 11);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+  markers = L.layerGroup().addTo(map);
+  show('auth');
+  sb.auth.onAuthStateChange((_, session) => setTimeout(enter, 0, session?.user || null));
+}
+</script>
+</body></html>
