@@ -1,0 +1,2 @@
+const SUPABASE_URL = 'https://ffhyhffatstzplrdpvqb.supabase.co';
+const SUPABASE_KEY = 'COLLE_TA_CLE_PUBLISHABLE_ICI';
