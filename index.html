@@ -224,6 +224,6 @@ else {
   markers = L.layerGroup().addTo(map);
   show('auth');
   sb.auth.onAuthStateChange((_, session) => setTimeout(enter, 0, session?.user || null));
-}
+}init()
 </script>
 </body></html>
